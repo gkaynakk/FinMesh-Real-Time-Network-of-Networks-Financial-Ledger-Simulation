@@ -1,3 +1,4 @@
+
 name: FinMesh CI
 
 on:
@@ -50,6 +51,8 @@ jobs:
           uv run python -c "import shared.config"
           uv run python -c "import core.validator_service.main"
           uv run python -c "import networks.bank_producer.main"
+          uv run python -c "import spark.generate_historical_events"
+
       - name: Run unit tests
         working-directory: ./finmesh
         env:
@@ -65,10 +68,17 @@ jobs:
           CLICKHOUSE_PASSWORD: finmesh
           CLICKHOUSE_DATABASE: finmesh
         run: uv run pytest -v
+
       - name: Validate Docker Compose
         working-directory: ./finmesh
-        run: docker compose config
+        run: docker compose config --quiet
+
+      - name: Validate Spark Docker Compose profile
+        working-directory: ./finmesh
+        run: docker compose --profile spark config --quiet
 
       - name: Compile Python sources
         working-directory: ./finmesh
-        run: uv run python -m compileall core networks shared airflow/dags
+        run: uv run python -m compileall -q core networks shared airflow/dags spark api intelligence demo tests
+
+
