@@ -22,7 +22,7 @@ The current FinMesh runtime combines:
 
 - stateful reconciliation,
 
-- immutable ledger persistence,
+- tamper-evident ledger persistence,
 
 - analytical storage,
 
@@ -456,7 +456,7 @@ hash_3
 
 ```
 
-Any historical modification breaks the chain.
+Unreconciled modifications to historical payloads or hash links can be detected by the ledger verifier.
 
 ## Ledger Verifier
 
@@ -778,7 +778,7 @@ provides:
 
 - reconciliation,
 
-- immutable audit history,
+- tamper-evident audit history,
 
 - analytics,
 
@@ -787,3 +787,333 @@ provides:
 - operational monitoring,
 
 - and AI-assisted investigation.
+
+---
+
+## Distributed Historical Processing — v1.2
+
+FinMesh v1.2 introduces an independent historical processing layer
+powered by Apache Spark.
+
+Apache Flink remains responsible for continuous, stateful reconciliation.
+Apache Spark handles distributed batch processing, historical
+reconciliation, analytics and performance experiments.
+
+### Spark Cluster Architecture
+
+The Spark environment uses Apache Spark 3.5.7 in standalone cluster mode.
+
+```mermaid
+flowchart TB
+    SUBMIT[Spark Submit] --> MASTER[Spark Master]
+    MASTER --> W1[Spark Worker 1]
+    MASTER --> W2[Spark Worker 2]
+    MASTER --> W3[Spark Worker 3]
+    W1 --> DATA[(Historical Data)]
+    W2 --> DATA
+    W3 --> DATA
+```
+
+| Component | Configuration |
+|---|---|
+| Cluster manager | Spark Standalone |
+| Master nodes | 1 |
+| Worker nodes | 3 |
+| Cores per worker | 1 |
+| Memory per worker | 1 GiB |
+| Default executor memory | 512 MiB |
+| Default shuffle partitions | 24 |
+| Deployment | Docker Compose |
+| Compose profile | spark |
+| Master UI | http://localhost:8083 |
+
+All workers run in separate containers on the same physical host.
+
+PySpark executes inside the Spark containers and does not require
+a separate installation in the host Python environment.
+
+### Historical Data Flow
+
+```mermaid
+flowchart TD
+    GEN[Historical Event Generator]
+    RAW[(Raw JSONL Events)]
+    ETL[Distributed Spark ETL]
+    PQ[(Date-Partitioned Parquet)]
+    REC[Spark SQL Reconciliation]
+    RECOUT[(Historical Reconciliation)]
+    ANA[Spark Historical Analytics]
+    ENRICHED[(Enriched Trades)]
+    BENCH[Performance Benchmarks]
+
+    GEN --> RAW
+    RAW --> ETL
+    ETL --> PQ
+    PQ --> REC
+    REC --> RECOUT
+    PQ --> ANA
+    RECOUT --> ANA
+    ANA --> ENRICHED
+    PQ --> BENCH
+```
+
+### Historical Event Generator
+
+The historical generator creates synthetic financial transaction
+lifecycles independently of the live Redpanda pipeline.
+
+It produces six datasets:
+
+- trade_orders
+- approved_trade_orders
+- rejected_trade_orders
+- trade_executions
+- settlement_events
+- custody_movements
+
+The generated events follow the existing FinMesh event schemas and
+financial lifecycle rules.
+
+Dataset sizes and output locations are configurable.
+
+Existing datasets are protected against accidental overwrites.
+
+### Historical Storage Architecture
+
+Historical datasets are stored under:
+
+```text
+data/historical/
+```
+
+Named datasets provide isolation between experiments.
+
+```text
+data/historical/scale_1m/
+├── raw/
+│   ├── trade_orders.jsonl
+│   ├── approved_trade_orders.jsonl
+│   ├── rejected_trade_orders.jsonl
+│   ├── trade_executions.jsonl
+│   ├── settlement_events.jsonl
+│   └── custody_movements.jsonl
+└── parquet/
+    ├── trade_orders/
+    ├── approved_trade_orders/
+    ├── rejected_trade_orders/
+    ├── trade_executions/
+    ├── settlement_events/
+    ├── custody_movements/
+    ├── historical_reconciliation/
+    └── enriched_trades/
+```
+
+Raw events use JSON Lines format.
+
+The ETL layer converts raw events into Snappy-compressed Apache
+Parquet datasets partitioned by event_date.
+
+Derived reconciliation and enriched trade datasets are currently
+written as unpartitioned Parquet datasets.
+
+Generated datasets are excluded from Git.
+
+### Distributed Historical ETL
+
+Implementation:
+
+```text
+spark/jobs/historical_etl.py
+```
+
+The ETL job performs:
+
+1. Input dataset validation.
+2. JSONL ingestion.
+3. Schema inference.
+4. Timestamp normalization.
+5. Event date derivation.
+6. Distributed repartitioning.
+7. Partitioned Parquet persistence.
+8. Output record count validation.
+
+Spark distributes processing tasks across the available workers.
+
+### Historical Reconciliation
+
+Implementation:
+
+```text
+spark/jobs/historical_reconciliation.py
+```
+
+The batch reconciliation job reads approved orders, executions,
+settlement events and custody movements from Parquet.
+
+It combines lifecycle flags and aggregates records by trade_id.
+
+The reconciliation rules follow the same status logic as the
+real-time Flink implementation:
+
+- CONSISTENT
+- SETTLEMENT_FAILED
+- CUSTODY_BLOCKED
+- PENDING
+
+The historical reconciliation output contains one record per
+approved trade in the generated dataset.
+
+Rejected orders do not enter the historical reconciliation workflow.
+
+Unlike Flink, Spark computes reconciliation over a bounded dataset
+rather than continuously updating transaction state.
+
+### Historical Analytics
+
+Implementation:
+
+```text
+spark/jobs/historical_analytics.py
+```
+
+The historical analytics job enriches approved orders using
+execution, settlement and reconciliation datasets.
+
+The resulting analytical model includes:
+
+- order and execution prices,
+- order and executed notional,
+- price slippage,
+- execution latency,
+- settlement latency,
+- settlement status,
+- custody status,
+- reconciliation status.
+
+The enriched dataset supports asset-level, settlement-level and
+monthly historical analytics.
+
+Lifecycle latency values represent simulated transaction delays,
+not Spark processing latency.
+
+### Spark Performance Engineering
+
+FinMesh includes dedicated performance experiments under:
+
+```text
+spark/jobs/join_benchmark.py
+spark/jobs/parquet_benchmark.py
+```
+
+The experiments investigate:
+
+- Broadcast Hash Join,
+- Sort Merge Join,
+- shuffle partition configuration,
+- Adaptive Query Execution (AQE),
+- executor memory configuration,
+- Parquet partition pruning,
+- predicate pushdown,
+- column pruning.
+
+Benchmark runs include warmups, repeated measurements and
+result consistency validation.
+
+Detailed methodology, measured results and limitations are
+documented in [Spark Benchmarks](spark-benchmarks.md).
+
+### Streaming and Batch Responsibilities
+
+| Responsibility | Apache Flink | Apache Spark |
+|---|---|---|
+| Processing model | Continuous streaming | Bounded batch |
+| Input | Redpanda events | Historical files |
+| Reconciliation | Evolving trade state | Historical trade state |
+| Output | Kafka upsert topic | Parquet |
+| Execution | Continuously running | On demand |
+| Primary purpose | Operational processing | Historical processing and analytics |
+
+The two processing engines are complementary.
+
+Spark does not replace Flink or modify the existing real-time
+transaction lifecycle.
+
+### Runtime Isolation
+
+The historical layer is enabled through an optional Docker Compose
+profile named spark.
+
+The existing real-time startup command remains:
+
+```bash
+make start
+```
+
+The Spark environment is started separately:
+
+```bash
+make spark-up
+```
+
+Historical processing is executed through:
+
+```bash
+make spark-historical DATASET=scale_1m
+```
+
+The selected raw dataset must already exist before running this
+command.
+
+Spark can be stopped independently:
+
+```bash
+make spark-down
+```
+
+Historical outputs are not automatically published to Redpanda,
+PostgreSQL, ClickHouse or Elasticsearch.
+
+The existing FastAPI application, web interface and FinMesh
+Intelligence layer continue to use the live data services.
+
+Airflow does not currently orchestrate the Spark historical jobs.
+
+### Testing and Continuous Integration
+
+The v1.2 test suite contains 51 automated tests, including eight
+historical generator tests.
+
+Historical validation covers:
+
+- event schema compatibility,
+- unique event identifiers,
+- lifecycle consistency,
+- timestamp ordering,
+- overwrite protection,
+- historical ETL record counts,
+- reconciliation completeness,
+- analytical enrichment consistency.
+
+An isolated 1,000-order historical integration test was completed
+successfully using the distributed Spark cluster.
+
+The real-time platform was also regression-tested after introducing
+the historical layer.
+
+GitHub Actions additionally validates the Spark generator import,
+Spark Docker Compose profile and Spark Python source compilation.
+
+### Architectural Limitations
+
+The current historical platform is a local engineering simulation.
+
+- Spark workers share a single physical host.
+- Historical datasets are synthetic.
+- Parquet storage does not currently provide transactional table semantics.
+- Historical processing is manually triggered.
+- Historical results are not integrated into the live application API.
+- Local benchmark results do not establish production scalability.
+
+Future versions may introduce lakehouse table formats, incremental
+processing, automated backfills and stronger production guarantees.
+

@@ -249,7 +249,85 @@ services:
       - ./:/opt/finmesh
 
     command: scheduler
+  spark-master:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: finmesh-spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    ports:
+      - "7077:7077"
+      - "8083:8080"
+    volumes:
+      - ./spark/jobs:/opt/finmesh/spark/jobs:ro
+      - ./data/historical:/opt/finmesh/data/historical
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    profiles:
+      - spark
 
+  spark-worker-1:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: finmesh-spark-worker-1
+    command: >
+      /opt/spark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./spark/jobs:/opt/finmesh/spark/jobs:ro
+      - ./data/historical:/opt/finmesh/data/historical
+    environment:
+      SPARK_WORKER_CORES: 1
+      SPARK_WORKER_MEMORY: 1g
+      SPARK_NO_DAEMONIZE: "true"
+    profiles:
+      - spark
+
+  spark-worker-2:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: finmesh-spark-worker-2
+    command: >
+      /opt/spark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./spark/jobs:/opt/finmesh/spark/jobs:ro
+      - ./data/historical:/opt/finmesh/data/historical
+    environment:
+      SPARK_WORKER_CORES: 1
+      SPARK_WORKER_MEMORY: 1g
+      SPARK_NO_DAEMONIZE: "true"
+    profiles:
+      - spark
+
+  spark-worker-3:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    container_name: finmesh-spark-worker-3
+    command: >
+      /opt/spark/bin/spark-class
+      org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./spark/jobs:/opt/finmesh/spark/jobs:ro
+      - ./data/historical:/opt/finmesh/data/historical
+    environment:
+      SPARK_WORKER_CORES: 1
+      SPARK_WORKER_MEMORY: 1g
+      SPARK_NO_DAEMONIZE: "true"
+    profiles:
+      - spark
 volumes:
   clickhouse_data:
   grafana_data:

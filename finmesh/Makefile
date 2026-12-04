@@ -164,3 +164,174 @@ health:
 		echo "✓ FinMesh API healthy" || echo "✗ FinMesh API unhealthy"
 	@echo ""
 	@$(MAKE) --no-print-directory pipeline-status
+
+# --------------------------------------------------
+# Spark historical processing configuration
+# --------------------------------------------------
+
+TRADES ?= 100000
+DATASET ?=
+PARTITIONS ?= 24
+RUNS ?= 5
+WARMUPS ?= 1
+AQE ?= false
+OVERWRITE ?= false
+
+SPARK_EXECUTOR_CORES ?= 1
+SPARK_EXECUTOR_MEMORY ?= 512m
+
+SPARK_SERVICES := spark-master spark-worker-1 spark-worker-2 spark-worker-3
+
+HISTORICAL_ROOT := data/historical
+HOST_DATASET_ROOT := $(HISTORICAL_ROOT)$(if $(strip $(DATASET)),/$(DATASET))
+SPARK_DATASET_ROOT := /opt/finmesh/$(HOST_DATASET_ROOT)
+
+SPARK_JOBS := /opt/finmesh/spark/jobs
+
+AQE_FLAG := $(if $(filter true,$(AQE)),--aqe)
+OVERWRITE_FLAG := $(if $(filter true,$(OVERWRITE)),--overwrite)
+
+SPARK_SUBMIT = docker exec finmesh-spark-master \
+	/opt/spark/bin/spark-submit \
+	--master spark://spark-master:7077 \
+	--deploy-mode client \
+	--conf spark.executor.cores=$(SPARK_EXECUTOR_CORES) \
+	--conf spark.executor.memory=$(SPARK_EXECUTOR_MEMORY)
+
+.PHONY: spark-up spark-down spark-status spark-smoke \
+	spark-generate spark-etl spark-reconcile spark-analytics \
+	spark-benchmark-join spark-benchmark-parquet \
+	spark-historical spark-help
+
+
+# --------------------------------------------------
+# Spark cluster management
+# --------------------------------------------------
+
+spark-up:
+	@echo "Starting FinMesh distributed Spark cluster..."
+	docker compose --profile spark up -d --build $(SPARK_SERVICES)
+	@echo "Spark Master UI: http://localhost:8083"
+
+spark-down:
+	@echo "Stopping Spark services only..."
+	docker compose --profile spark stop --timeout $(DOCKER_STOP_TIMEOUT) $(SPARK_SERVICES)
+
+spark-status:
+	docker compose --profile spark ps -a $(SPARK_SERVICES)
+
+spark-smoke:
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/cluster_smoke_test.py
+
+
+# --------------------------------------------------
+# Historical data generation
+# --------------------------------------------------
+
+spark-generate:
+	@echo "Generating $(TRADES) historical trade orders..."
+	@echo "Dataset: $(HOST_DATASET_ROOT)"
+	uv run python -m spark.generate_historical_events \
+		--trades $(TRADES) \
+		--output-dir "$(HOST_DATASET_ROOT)/raw" \
+		$(OVERWRITE_FLAG)
+
+
+# --------------------------------------------------
+# Historical batch processing
+# --------------------------------------------------
+
+spark-etl:
+	@echo "Running historical ETL..."
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/historical_etl.py \
+		--dataset-root "$(SPARK_DATASET_ROOT)" \
+		--partitions $(PARTITIONS) \
+		$(OVERWRITE_FLAG)
+
+spark-reconcile:
+	@echo "Running historical reconciliation..."
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/historical_reconciliation.py \
+		--dataset-root "$(SPARK_DATASET_ROOT)" \
+		--partitions $(PARTITIONS) \
+		$(OVERWRITE_FLAG)
+
+spark-analytics:
+	@echo "Running historical analytics..."
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/historical_analytics.py \
+		--dataset-root "$(SPARK_DATASET_ROOT)" \
+		--partitions $(PARTITIONS) \
+		$(OVERWRITE_FLAG)
+
+
+# --------------------------------------------------
+# Spark performance benchmarks
+# --------------------------------------------------
+
+spark-benchmark-join:
+	@echo "Running Spark join benchmark..."
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/join_benchmark.py \
+		--dataset-root "$(SPARK_DATASET_ROOT)" \
+		--partitions $(PARTITIONS) \
+		--runs $(RUNS) \
+		--warmups $(WARMUPS) \
+		$(AQE_FLAG)
+
+spark-benchmark-parquet:
+	@echo "Running Parquet optimization benchmark..."
+	$(SPARK_SUBMIT) \
+		$(SPARK_JOBS)/parquet_benchmark.py \
+		--dataset-root "$(SPARK_DATASET_ROOT)" \
+		--partitions $(PARTITIONS) \
+		--runs $(RUNS) \
+		--warmups $(WARMUPS)
+
+
+# --------------------------------------------------
+# Complete historical processing workflow
+# --------------------------------------------------
+
+spark-historical:
+	@echo "Starting FinMesh historical processing workflow..."
+	@$(MAKE) spark-etl
+	@$(MAKE) spark-reconcile
+	@$(MAKE) spark-analytics
+	@echo "Historical processing completed successfully."
+
+
+# --------------------------------------------------
+# Spark command reference
+# --------------------------------------------------
+
+spark-help:
+	@echo ""
+	@echo "FinMesh Spark Historical Processing"
+	@echo "----------------------------------"
+	@echo "spark-up                 Start Spark cluster"
+	@echo "spark-down               Stop Spark services only"
+	@echo "spark-status             Show Spark service status"
+	@echo "spark-smoke              Run distributed smoke test"
+	@echo "spark-generate           Generate historical events"
+	@echo "spark-etl                Convert JSONL to Parquet"
+	@echo "spark-reconcile          Reconcile historical trades"
+	@echo "spark-analytics          Enrich and analyze trades"
+	@echo "spark-benchmark-join     Compare Spark join strategies"
+	@echo "spark-benchmark-parquet  Benchmark Parquet optimizations"
+	@echo "spark-historical         Run ETL, reconciliation, analytics"
+	@echo ""
+	@echo "Current configuration:"
+	@echo "  Dataset:         $(HOST_DATASET_ROOT)"
+	@echo "  Trades:          $(TRADES)"
+	@echo "  Partitions:      $(PARTITIONS)"
+	@echo "  Executor cores:  $(SPARK_EXECUTOR_CORES)"
+	@echo "  Executor memory: $(SPARK_EXECUTOR_MEMORY)"
+	@echo "  Benchmark runs:  $(RUNS)"
+	@echo "  Warm-up runs:    $(WARMUPS)"
+	@echo "  Join AQE:        $(AQE)"
+	@echo "  Overwrite:       $(OVERWRITE)"
+	@echo ""
+

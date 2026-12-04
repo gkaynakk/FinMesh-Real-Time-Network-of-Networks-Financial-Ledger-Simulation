@@ -592,7 +592,7 @@ The suite covers areas including:
 - natural-language intelligence API behavior
 - API input validation and error handling
 
-The v1.1 test suite currently contains **43 tests**. A successful run should finish with all tests passing.
+The v1.2 test suite currently contains **51 tests**. A successful run should finish with all tests passing.
 
 The exact test count may increase as the project evolves.
 
@@ -723,7 +723,7 @@ After stopping FinMesh:
 docker compose ps -a
 ```
 
-A complete shutdown should return no FinMesh Compose services.
+After the real-time stack is removed, no real-time Compose services should remain. Optional Spark containers may still be present. Check them separately with make spark-status.
 
 You can also check:
 
@@ -968,6 +968,8 @@ clean shutdown
 | Elasticsearch | `http://localhost:9200` |
 | ClickHouse HTTP | `http://localhost:8123` |
 | PostgreSQL | `localhost:5433` |
+| FinMesh API and Web UI | `http://localhost:8000` |
+| Spark Master (optional) | `http://localhost:8083` |
 
 These interfaces are configured for local development and demonstration rather
 than production deployment.
@@ -991,3 +993,532 @@ make stop
 The surrounding infrastructure exists to demonstrate the larger architecture,
 but these commands provide the main developer workflow for running and
 validating the complete FinMesh system.
+
+---
+
+# Historical Processing Operations — v1.2
+
+FinMesh v1.2 introduces an optional Apache Spark environment for
+distributed historical processing.
+
+The historical environment operates independently of the real-time
+Redpanda and Flink pipeline.
+
+## 22. Start the Spark Cluster
+
+Ensure Docker is running and Python dependencies are installed:
+
+```bash
+uv sync
+```
+
+Start the Spark environment:
+
+```bash
+make spark-up
+```
+
+The environment contains:
+
+- one Spark master,
+- three Spark workers,
+- one core per worker,
+- 1 GiB configured worker memory per worker.
+
+The Spark Master UI is available at:
+
+http://localhost:8083
+
+The Spark standalone master address inside Docker is:
+
+```text
+spark://spark-master:7077
+```
+
+PySpark is provided by the Spark containers. Installing PySpark
+in the host Python environment is not required.
+
+On memory-constrained machines, avoid running both the complete
+real-time platform and Spark workloads simultaneously.
+
+## 23. Verify Spark Cluster Health
+
+Check container status:
+
+```bash
+make spark-status
+```
+
+Run the distributed smoke test:
+
+```bash
+make spark-smoke
+```
+
+The smoke test processes 10 million generated numeric rows
+across 24 partitions.
+
+Inspect the Spark Master UI to verify that all three workers
+are registered.
+
+The smoke test validates distributed execution without requiring
+historical financial datasets.
+
+## 24. Generate Historical Datasets
+
+Generate a default dataset containing 100,000 trade orders:
+
+```bash
+make spark-generate
+```
+
+Generate a named one-million-order dataset:
+
+```bash
+make spark-generate DATASET=scale_1m TRADES=1000000
+```
+
+Generate a smaller integration dataset:
+
+```bash
+make spark-generate DATASET=integration_test TRADES=1000
+```
+
+The generator produces six JSONL files:
+
+- trade_orders.jsonl
+- approved_trade_orders.jsonl
+- rejected_trade_orders.jsonl
+- trade_executions.jsonl
+- settlement_events.jsonl
+- custody_movements.jsonl
+
+Named datasets are stored under:
+
+```text
+data/historical/<dataset>/raw/
+```
+
+The generator does not require Redpanda, Flink, PostgreSQL,
+ClickHouse or Elasticsearch.
+
+Existing datasets are protected against accidental overwrites.
+
+## 25. Execute Historical ETL
+
+Run:
+
+```bash
+make spark-etl DATASET=scale_1m
+```
+
+The ETL job:
+
+1. Validates the required input files.
+2. Reads raw JSONL events.
+3. Normalizes timestamps.
+4. Derives event dates.
+5. Repartitions records.
+6. Writes Snappy-compressed Parquet.
+7. Validates output record counts.
+
+The output is stored under:
+
+```text
+data/historical/scale_1m/parquet/
+```
+
+The six event datasets are partitioned by event_date.
+
+## 26. Execute Historical Reconciliation
+
+Run:
+
+```bash
+make spark-reconcile DATASET=scale_1m
+```
+
+The reconciliation job requires successful ETL outputs.
+
+It computes the lifecycle status of each approved trade.
+
+Supported statuses are:
+
+```text
+CONSISTENT
+SETTLEMENT_FAILED
+CUSTODY_BLOCKED
+PENDING
+```
+
+The output is stored under:
+
+```text
+data/historical/scale_1m/parquet/historical_reconciliation/
+```
+
+The job validates reconciliation completeness, trade uniqueness
+and supported status values.
+
+## 27. Execute Historical Analytics
+
+Run:
+
+```bash
+make spark-analytics DATASET=scale_1m
+```
+
+The analytics job requires the ETL and historical reconciliation
+outputs.
+
+It enriches approved trades with execution, settlement and
+reconciliation information.
+
+The output is stored under:
+
+```text
+data/historical/scale_1m/parquet/enriched_trades/
+```
+
+The job reports analytical summaries, execution measurements
+and data-quality validation results.
+
+## 28. Execute the Complete Historical Workflow
+
+After generating the selected dataset, run:
+
+```bash
+make spark-historical DATASET=scale_1m
+```
+
+This executes:
+
+```text
+Historical ETL
+    |
+    v
+Historical Reconciliation
+    |
+    v
+Historical Analytics
+```
+
+The workflow does not generate raw events automatically.
+
+The selected dataset must already exist.
+
+## 29. Run Spark Performance Benchmarks
+
+### Join Strategy Benchmark
+
+Compare Broadcast Hash Join and Sort Merge Join:
+
+```bash
+make spark-benchmark-join DATASET=scale_1m PARTITIONS=24
+```
+
+Run with 12 shuffle partitions and Adaptive Query Execution:
+
+```bash
+make spark-benchmark-join DATASET=scale_1m PARTITIONS=12 AQE=true
+```
+
+Test a different executor memory configuration:
+
+```bash
+make spark-benchmark-join DATASET=scale_1m PARTITIONS=12 AQE=true SPARK_EXECUTOR_MEMORY=768m
+```
+
+### Parquet Benchmark
+
+Run:
+
+```bash
+make spark-benchmark-parquet DATASET=scale_1m PARTITIONS=12
+```
+
+The Parquet benchmark evaluates:
+
+- full-scan aggregation,
+- partition pruning,
+- predicate pushdown,
+- column pruning,
+- combined partition and predicate filtering.
+
+### Benchmark Logging
+
+To preserve benchmark output locally:
+
+```bash
+mkdir -p logs/benchmarks
+
+make spark-benchmark-join DATASET=scale_1m PARTITIONS=12 AQE=true \
+  2>&1 | tee logs/benchmarks/join_1m_p12_aqe.log
+```
+
+Inspect the output for successful completion and result
+consistency checks. A shell pipeline may require pipefail
+to propagate failures from the benchmark command.
+
+Benchmark logs and generated datasets are excluded from Git.
+
+See [Spark Benchmarks](spark-benchmarks.md) for measured
+results, methodology and limitations.
+
+## 30. Spark Configuration Reference
+
+Display available commands and current configuration:
+
+```bash
+make spark-help
+```
+
+| Parameter | Default | Purpose |
+|---|---|---|
+| TRADES | 100000 | Number of generated trade orders |
+| DATASET | empty | Optional named dataset |
+| PARTITIONS | 24 | Spark shuffle partitions |
+| RUNS | 5 | Measured benchmark iterations |
+| WARMUPS | 1 | Benchmark warmup iterations |
+| AQE | false | Enable AQE for the join benchmark |
+| OVERWRITE | false | Permit replacement of existing outputs |
+| SPARK_EXECUTOR_CORES | 1 | Cores per executor |
+| SPARK_EXECUTOR_MEMORY | 512m | Executor heap memory |
+
+The Parquet benchmark enables AQE internally.
+
+The ETL, reconciliation and analytics jobs use their own Spark
+session configuration.
+
+The AQE Makefile parameter controls the join benchmark only.
+
+## 31. Historical Dataset Overwrite Protection
+
+Existing raw and processed datasets are protected by default.
+
+To intentionally regenerate an existing raw dataset:
+
+```bash
+make spark-generate DATASET=scale_1m TRADES=1000000 OVERWRITE=true
+```
+
+To intentionally replace existing processed outputs:
+
+```bash
+make spark-historical DATASET=scale_1m OVERWRITE=true
+```
+
+These commands replace existing historical data.
+
+Regenerating raw data does not automatically refresh derived
+Parquet outputs. Reprocess the dataset before using its
+historical analytics.
+
+Prefer a new dataset name when running independent experiments.
+
+## 32. Inspect Historical Outputs
+
+Check storage usage:
+
+```bash
+du -sh data/historical/scale_1m/raw
+du -sh data/historical/scale_1m/parquet
+```
+
+Inspect Spark output completion markers:
+
+```bash
+find data/historical/scale_1m/parquet -name "_SUCCESS"
+```
+
+A complete historical workflow produces eight output datasets:
+
+- six event datasets,
+- historical reconciliation,
+- enriched trades.
+
+A _SUCCESS marker confirms completion of the corresponding
+Spark write operation.
+
+It does not independently guarantee that subsequent
+data-quality checks passed.
+
+Review the job output for successful validation.
+
+## 33. Stop the Spark Environment
+
+Stop only the Spark services:
+
+```bash
+make spark-down
+```
+
+Verify their status:
+
+```bash
+make spark-status
+```
+
+Stopped Spark containers may remain visible because this command
+stops rather than removes them.
+
+Historical datasets remain available in the host filesystem.
+
+The Spark shutdown command does not stop the real-time
+FinMesh application services.
+
+Avoid destructive Docker volume cleanup commands unless
+data removal is explicitly intended.
+
+Some real-time infrastructure services do not have explicit
+persistent data volumes. Removing and recreating containers
+may therefore affect previously stored runtime data.
+
+---
+
+# Spark Troubleshooting
+
+## Spark Workers Are Not Registered
+
+Check:
+
+```bash
+make spark-status
+```
+
+Inspect container logs:
+
+```bash
+docker logs --tail 100 finmesh-spark-master
+docker logs --tail 100 finmesh-spark-worker-1
+docker logs --tail 100 finmesh-spark-worker-2
+docker logs --tail 100 finmesh-spark-worker-3
+```
+
+Verify the Spark Master UI:
+
+http://localhost:8083
+
+Confirm that Docker has sufficient CPU and memory resources.
+
+## Historical Input Files Are Missing
+
+Verify the selected dataset:
+
+```bash
+ls -lh data/historical/scale_1m/raw/
+```
+
+If the dataset does not exist, generate it first:
+
+```bash
+make spark-generate DATASET=scale_1m TRADES=1000000
+```
+
+Then execute the historical workflow.
+
+## Historical Output Already Exists
+
+Existing outputs are protected against accidental replacement.
+
+Use a new dataset name or explicitly enable OVERWRITE=true
+when replacement is intended.
+
+## PySpark Module Cannot Be Found
+
+Spark jobs must be executed through spark-submit inside
+the Spark environment.
+
+Use the provided Makefile targets rather than executing
+Spark job files directly with the host Python interpreter.
+
+## Spark Job Runs Out of Memory
+
+Inspect Spark worker logs and the Spark Master UI.
+
+Consider:
+
+- stopping competing workloads when operationally safe,
+- reducing the historical dataset size,
+- adjusting shuffle partitions,
+- adjusting executor memory within available worker resources,
+- using an appropriate join strategy.
+
+Increasing executor memory does not guarantee better performance.
+
+## Kafka Connection Warning During Tests
+
+Some existing tests may produce a Kafka connection warning
+when the real-time Redpanda environment is offline.
+
+Inspect the pytest exit status and test summary.
+
+The historical generator tests do not require Kafka.
+
+---
+
+# Historical Integration Validation
+
+Use a fresh dataset name to avoid modifying existing experiments.
+
+```bash
+make spark-up
+
+make spark-smoke
+
+make spark-generate DATASET=integration_test TRADES=1000
+
+make spark-historical DATASET=integration_test
+
+find data/historical/integration_test/parquet -name "_SUCCESS"
+
+make spark-down
+```
+
+If integration_test already exists, select a different dataset name.
+
+Confirm that:
+
+- all Spark jobs complete successfully,
+- all data-quality checks pass,
+- eight output datasets are produced,
+- reconciliation contains one record per approved trade,
+- enriched trade counts match approved trade counts.
+
+# Local CI Validation
+
+Run the following checks before submitting changes:
+
+```bash
+uv run python -c "import spark.generate_historical_events"
+
+docker compose config --quiet
+
+docker compose --profile spark config --quiet
+
+uv run python -m compileall -q core networks shared airflow/dags spark api intelligence demo tests
+
+uv run pytest -q
+```
+
+The v1.2 test suite contains 51 automated tests.
+
+The full distributed Spark integration workflow is validated
+locally and is not currently executed by GitHub Actions.
+
+# Historical Processing Summary
+
+The normal historical workflow is:
+
+```bash
+make spark-up
+make spark-generate DATASET=scale_1m TRADES=1000000
+make spark-historical DATASET=scale_1m
+make spark-down
+```
+
+The existing real-time workflow remains unchanged.
+
+Historical Spark outputs are not automatically ingested into
+the real-time analytical databases or intelligence layer.
+
