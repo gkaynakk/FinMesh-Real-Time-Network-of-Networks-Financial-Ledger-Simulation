@@ -6,7 +6,7 @@ FinMesh is an event-driven financial transaction simulation that models a trade 
 
 The platform combines real-time event streaming, stateful stream processing, a tamper-evident hash-chained ledger, analytical storage, lifecycle search, orchestration, observability, and a natural-language intelligence layer.
 
-![FinMesh v1.1 real-time architecture](finmesh/docs/images/finmesh-architecture-v1.1.png)
+![FinMesh v1.1 real-time architecture](docs/images/finmesh-architecture-v1.1.png)
 
 *Real-time architecture retained in v1.2; the independent historical layer is shown below.*
 
@@ -18,25 +18,25 @@ FinMesh extends its real-time platform with Apache Spark batch processing. Flink
 
 ```mermaid
 flowchart TB
-    BANK[Bank Network\<br/>Trade Producer]
-    RP[(Redpanda\<br/>Event Streaming)]
+    BANK[Bank Network<br/>Trade Producer]
+    RP[(Redpanda<br/>Event Streaming)]
     VAL[Validator Service]
     EX[Exchange Network]
     SET[Settlement Network]
     CUST[Custody Network]
-    FLINK[Flink\<br/>Stateful Reconciliation]
+    FLINK[Flink<br/>Stateful Reconciliation]
     LEDGER[Ledger Writer]
-    PG[(PostgreSQL\<br/>Hash-Chained Ledger)]
+    PG[(PostgreSQL<br/>Hash-Chained Ledger)]
     VERIFY[Ledger Verifier]
     CHW[ClickHouse Writer]
-    CH[(ClickHouse\<br/>Analytics)]
+    CH[(ClickHouse<br/>Analytics)]
     ESW[Elasticsearch Writer]
-    ES[(Elasticsearch\<br/>Lifecycle Search)]
+    ES[(Elasticsearch<br/>Lifecycle Search)]
     INTEL[FinMesh Intelligence]
     ROUTER{Query Router}
     LLM[LLM]
-    API[FastAPI\<br/>Application API]
-    WEB[FinMesh Web UI\<br/>Trade Explorer · Analytics · Ask FinMesh]
+    API[FastAPI<br/>Application API]
+    WEB[FinMesh Web UI<br/>Trade Explorer · Analytics · Ask FinMesh]
     BANK -->|raw.trade_orders| RP
     RP --> VAL
     VAL -->|approved.trade_orders| RP
@@ -126,7 +126,7 @@ One million synthetic trade orders generated 4,056,379 event records. Measuremen
 
 The best observed join configuration used Sort Merge Join, 12 shuffle partitions, AQE enabled and 512 MiB executor memory: 2.690 s median versus 4.272 s for the initial broadcast baseline (~37% less time). The March date-filtered Parquet query took 0.627 s versus 1.106 s for the full-scan query. Predicate pushdown did not improve measured performance in this experiment.
 
-These are workload-specific local benchmarks, not production scalability claims. Combined job time excludes generation and startup overhead outside job timers. Storage figures are approximate. See the detailed [Spark benchmark documentation](finmesh/docs/spark-benchmarks.md) for methodology, results and limitations.
+These are workload-specific local benchmarks, not production scalability claims. Combined job time excludes generation and startup overhead outside job timers. Storage figures are approximate. See the detailed [Spark benchmark documentation](docs/spark-benchmarks.md) for methodology, results and limitations.
 
 ## Transaction Lifecycle
 
@@ -258,9 +258,9 @@ FinMesh exposes its investigation and analytics capabilities through a FastAPI a
 
 The web interface provides three primary views:
 
-- ****Trade Explorer**** — retrieves the lifecycle of a specific trade from Elasticsearch.
-- ****Platform Analytics**** — displays reconciliation, settlement, custody, and asset metrics backed by ClickHouse.
-- ****Ask FinMesh**** — sends natural-language questions through the FinMesh Intelligence query router.
+- **Trade Explorer** — retrieves the lifecycle of a specific trade from Elasticsearch.
+- **Platform Analytics** — displays reconciliation, settlement, custody, and asset metrics backed by ClickHouse.
+- **Ask FinMesh** — sends natural-language questions through the FinMesh Intelligence query router.
 
 FastAPI provides the application boundary between the browser and the underlying FinMesh data services.
 
@@ -407,11 +407,11 @@ Open the FinMesh web interface:
 http://localhost:8000
 ```
 
-Use the generated trade ID in ****Trade Explorer**** to inspect its lifecycle.
+Use the generated trade ID in **Trade Explorer** to inspect its lifecycle.
 
-The ****Platform Analytics**** panels show the current aggregate state of reconciliation, settlement, custody, and asset activity.
+The **Platform Analytics** panels show the current aggregate state of reconciliation, settlement, custody, and asset activity.
 
-The same trade can be investigated through ****Ask FinMesh****:
+The same trade can be investigated through **Ask FinMesh**:
 
 ```text
 What happened to TRD-DEMO-6C3E90?
@@ -565,7 +565,7 @@ Run the complete test suite:
 uv run pytest -v
 ```
 
-The current suite contains ****51 tests**** covering:
+The current suite contains **51 tests** covering:
 
 - deterministic canonical JSON and SHA-256 hashing,
 - hash-chain behavior,
@@ -617,7 +617,7 @@ finmesh/
 └── uv.lock
 ```
 
-`core/reconciliation_service` contains the Python reconciliation implementation used for logic validation and testing. The current full runtime started by `make start` uses ****Apache Flink**** for stateful reconciliation.
+`core/reconciliation_service` contains the Python reconciliation implementation used for logic validation and testing. The current full runtime started by `make start` uses **Apache Flink** for stateful reconciliation.
 
 ## Event Topics
 
@@ -635,12 +635,12 @@ reconciliation.results.v2
 
 ## Documentation
 
-Additional documentation is available under `finmesh/docs/`:
+Additional documentation is available under `docs/`:
 
-- `finmesh/docs/architecture.md` — detailed architecture
-- `finmesh/docs/event_contracts.md` — event definitions and contracts
-- `finmesh/docs/runbook.md` — operational instructions
-- [Spark benchmarks](finmesh/docs/spark-benchmarks.md) — historical processing and performance experiments
+- `docs/architecture.md` — detailed architecture
+- `docs/event_contracts.md` — event definitions and contracts
+- `docs/runbook.md` — operational instructions
+- [Spark benchmarks](docs/spark-benchmarks.md) — historical processing and performance experiments
 
 ## Design Goals
 

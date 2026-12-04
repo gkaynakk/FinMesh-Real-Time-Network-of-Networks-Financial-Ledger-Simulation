@@ -276,4 +276,3 @@ real-time Flink pipeline without replacing it.
 Future releases may extend this architecture with object
 storage, Apache Iceberg, catalog services and Kubernetes-based
 deployment.
-
