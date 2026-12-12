@@ -1,23 +1,20 @@
 import json
-from typing import Any
 import logging
+from typing import Any
 
 from shared.logging_config import configure_logging
 from shared.kafka import create_consumer, create_producer
-
 from shared.schemas.trade_order import TradeOrderCreated
 
-configure_logging()
+
 logger = logging.getLogger(__name__)
-
-consumer = create_consumer("validator-service")
-
-producer = create_producer()
 
 ALLOWED_ASSETS = {"AAPL", "MSFT", "TSLA", "NVDA", "BTC"}
 
 
-def validate_trade_order(event: dict[str, Any]) -> tuple[bool, str | None]:
+def validate_trade_order(
+    event: dict[str, Any],
+) -> tuple[bool, str | None]:
     try:
         trade = TradeOrderCreated(**event)
     except Exception as e:
@@ -38,7 +35,29 @@ def validate_trade_order(event: dict[str, Any]) -> tuple[bool, str | None]:
     return True, None
 
 
-def publish(topic: str, key: str, value: dict[str, Any]) -> None:
+def process_trade_order(
+    event: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    result = event.copy()
+
+    is_valid, rejection_reason = validate_trade_order(result)
+
+    if is_valid:
+        result["validation_status"] = "APPROVED"
+        return "approved.trade_orders", result
+
+    result["validation_status"] = "REJECTED"
+    result["rejection_reason"] = rejection_reason
+
+    return "rejected.trade_orders", result
+
+
+def publish(
+    producer,
+    topic: str,
+    key: str,
+    value: dict[str, Any],
+) -> None:
     producer.produce(
         topic=topic,
         key=key,
@@ -48,8 +67,16 @@ def publish(topic: str, key: str, value: dict[str, Any]) -> None:
 
 
 def main() -> None:
+    configure_logging()
+
+    consumer = create_consumer("validator-service")
+    producer = create_producer()
+
     consumer.subscribe(["raw.trade_orders"])
-    logger.info("Validator service started. Listening to raw.trade_orders")
+
+    logger.info(
+        "Validator service started. Listening to raw.trade_orders"
+    )
 
     try:
         while True:
@@ -63,21 +90,27 @@ def main() -> None:
                 continue
 
             event = json.loads(msg.value().decode("utf-8"))
-            is_valid, rejection_reason = validate_trade_order(event)
 
-            if is_valid:
-                event["validation_status"] = "APPROVED"
-                publish("approved.trade_orders", event["trade_id"], event)
-                logger.info("APPROVED trade_id=%s", event["trade_id"])
+            topic, result = process_trade_order(event)
+
+            publish(
+                producer,
+                topic,
+                result.get("trade_id", "unknown"),
+                result,
+            )
+
+            if result["validation_status"] == "APPROVED":
+                logger.info(
+                    "APPROVED trade_id=%s",
+                    result["trade_id"],
+                )
             else:
-                event["validation_status"] = "REJECTED"
-                event["rejection_reason"] = rejection_reason
-                publish("rejected.trade_orders", event.get("trade_id", "unknown"), event)
                 logger.warning(
-    "REJECTED trade_id=%s reason=%s",
-    event.get("trade_id"),
-    rejection_reason,
-)
+                    "REJECTED trade_id=%s reason=%s",
+                    result.get("trade_id"),
+                    result.get("rejection_reason"),
+                )
 
     except KeyboardInterrupt:
         logger.info("Stopping validator service...")

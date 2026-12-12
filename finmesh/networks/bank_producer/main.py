@@ -1,44 +1,50 @@
 import json
 import logging
-import random
 import time
-from uuid import uuid4
+
 from shared.kafka import create_producer
 from shared.logging_config import configure_logging
+from shared.runtime import ProductionRuntime, Runtime
 from shared.schemas.trade_order import TradeOrderCreated, TradeSide
 
 
-configure_logging()
 logger = logging.getLogger(__name__)
-
-producer = create_producer()
 
 ASSETS = ["AAPL", "MSFT", "TSLA", "NVDA", "BTC"]
 CUSTOMERS = [f"CUST-{i:03d}" for i in range(1, 51)]
 
 
-def create_trade_order() -> TradeOrderCreated:
-    quantity = random.randint(1, 100)
-    price = round(random.uniform(50, 500), 2)
-    asset = random.choice(ASSETS)
+def create_trade_order(
+    runtime: Runtime | None = None,
+) -> TradeOrderCreated:
+    if runtime is None:
+        runtime = ProductionRuntime()
+
+    rng = runtime.rng
+
+    quantity = rng.randint(1, 100)
+    price = round(rng.uniform(50, 500), 2)
+    asset = rng.choice(ASSETS)
 
     # Intentionally create bad data sometimes
-    if random.random() < 0.10:
-        quantity = random.choice([0, -5])
+    if rng.random() < 0.10:
+        quantity = rng.choice([0, -5])
 
-    if random.random() < 0.10:
-        price = random.choice([0, -100])
+    if rng.random() < 0.10:
+        price = rng.choice([0, -100])
 
-    if random.random() < 0.10:
+    if rng.random() < 0.10:
         asset = "UNKNOWN"
 
     return TradeOrderCreated(
-        trade_id=f"TRD-{uuid4().hex[:8].upper()}",
-        customer_id=random.choice(CUSTOMERS),
+        event_id=str(runtime.new_uuid()),
+        trade_id=f"TRD-{runtime.new_uuid().hex[:8].upper()}",
+        customer_id=rng.choice(CUSTOMERS),
         asset=asset,
-        side=random.choice([TradeSide.BUY, TradeSide.SELL]),
+        side=rng.choice([TradeSide.BUY, TradeSide.SELL]),
         quantity=quantity,
         price=price,
+        event_timestamp=runtime.now().isoformat(),
     )
 
 
@@ -54,11 +60,16 @@ def delivery_report(err, msg):
 
 
 def main():
+    configure_logging()
+
+    producer = create_producer()
+    runtime = ProductionRuntime()
+
     logger.info("Bank Producer started")
 
     try:
         while True:
-            event = create_trade_order()
+            event = create_trade_order(runtime)
             payload = event.model_dump()
 
             producer.produce(

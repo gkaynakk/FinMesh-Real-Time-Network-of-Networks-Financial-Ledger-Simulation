@@ -1,20 +1,48 @@
 import json
 import logging
-import random
+from typing import Any
 
 from shared.kafka import create_consumer, create_producer
 from shared.logging_config import configure_logging
+from shared.runtime import ProductionRuntime, Runtime
 from shared.schemas.trade_execution import TradeExecutionCreated
 
 
-configure_logging()
 logger = logging.getLogger(__name__)
 
-consumer = create_consumer("exchange-network")
-producer = create_producer()
+
+def execute_trade(
+    trade: dict[str, Any],
+    runtime: Runtime | None = None,
+) -> TradeExecutionCreated:
+    if runtime is None:
+        runtime = ProductionRuntime()
+
+    rng = runtime.rng
+
+    execution_price = round(
+        trade["price"] + rng.uniform(-1.5, 1.5),
+        2,
+    )
+
+    return TradeExecutionCreated(
+        event_id=str(runtime.new_uuid()),
+        execution_id=f"EXE-{rng.randint(10000, 99999)}",
+        trade_id=trade["trade_id"],
+        asset=trade["asset"],
+        quantity=trade["quantity"],
+        execution_price=execution_price,
+        execution_timestamp=runtime.now().isoformat(),
+    )
 
 
 def main():
+    configure_logging()
+
+    consumer = create_consumer("exchange-network")
+    producer = create_producer()
+    runtime = ProductionRuntime()
+
     consumer.subscribe(["approved.trade_orders"])
 
     logger.info(
@@ -34,18 +62,7 @@ def main():
 
             trade = json.loads(msg.value().decode("utf-8"))
 
-            execution_price = round(
-                trade["price"] + random.uniform(-1.5, 1.5),
-                2,
-            )
-
-            execution = TradeExecutionCreated(
-                execution_id=f"EXE-{random.randint(10000, 99999)}",
-                trade_id=trade["trade_id"],
-                asset=trade["asset"],
-                quantity=trade["quantity"],
-                execution_price=execution_price,
-            )
+            execution = execute_trade(trade, runtime)
 
             producer.produce(
                 topic="exchange.trade_executions",
@@ -60,7 +77,7 @@ def main():
                 trade["trade_id"],
                 trade["asset"],
                 trade["quantity"],
-                execution_price,
+                execution.execution_price,
             )
 
     except KeyboardInterrupt:
